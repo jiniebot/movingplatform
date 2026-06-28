@@ -1,0 +1,9 @@
+DayZ launch parameters example
+
+-mod=@CF;@Community-Online-Tools;@MovingPlatformPOC
+
+If you only want this local test mod:
+-mod=@MovingPlatformPOC
+
+Mission folder included:
+missions/movingplatformpoc.chernarusplus

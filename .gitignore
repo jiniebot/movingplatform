@@ -1,0 +1,13 @@
+# Build artifacts
+addons/*.pbo
+addons/*.pbo.*
+
+# Temporary and log files
+*.log
+*.tmp
+*.bak
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+.vscode/
