@@ -1,57 +1,57 @@
-# Moving Platform PoC (Standalone)
+# Moving Platform Foundation
 
-This is a standalone DayZ mod proof of concept for a free-walk moving platform.
+DayZ moving-platform base mod in active development.
 
-## What it does
+Current goal:
 
-- Spawns a moving platform (`Land_Container_1Bo`) on server start.
-- Moves it back and forth between 2 waypoints.
-- Uses the same high-level approach as HypeTrain for non-driver passengers: no explicit passenger carry delta and no `LinkToLocalSpaceOf` attachment.
-- Relies on engine-side interaction with the moving platform for rider behavior.
+- provide a stable reusable dependency for mods that need free-walk moving surfaces
+- keep physics and server/client behavior aligned with the HypeTrain pattern where that pattern is applicable
+- separate route motion, replicated platform presentation, and object carry/inheritance so gondolas, elevators, ferries, and similar systems can build on one core
 
-## Folder layout
+## Current state
+
+- route-driven moving platform using a singleton simulation manager plus one simulation trigger
+- one persistent platform entity per route
+- deterministic route registry ordering across restarts
+- platform/item behavior aligned closely to HypeTrain for:
+  - server simulation cadence
+  - client platform presentation
+  - dropped/thrown/deployed item inheritance
+  - no standing-rider link manager
+- current known issue:
+  - minor player camera settle jitter can still appear when standing on the platform and snapping look input quickly
+  - platform transform jitter is not currently the suspected cause
+
+## Repository layout
 
 - `addons/moving_platform_poc/config.cpp`
-- `addons/moving_platform_poc/MovingPlatformPOC/scripts/5_Mission/MovingPlatformController.c`
-- `missions/movingplatformpoc.chernarusplus/init.c`
-- `mod.cpp`
-- `meta.cpp`
+- `addons/moving_platform_poc/scripts/3_Game`
+- `addons/moving_platform_poc/scripts/4_World`
+- `addons/moving_platform_poc/scripts/5_Mission`
+- `missions/movingplatformpoc.chernarusplus`
 
-## Quick test notes
+## Architecture direction
 
-1. Pack `addons/moving_platform_poc` into a PBO.
-2. Launch with this mod loaded.
-3. Run mission folder `movingplatformpoc.chernarusplus`.
-4. Platform route defaults to around `4550 168 9600`.
+Core layers to preserve as this expands into a dependency mod:
 
-## Tune points
+- motion solver
+  - route/path traversal, dwell handling, direction, velocity
+- simulation manager
+  - route ownership, runtime registration, restart-safe persistence/bootstrap
+- platform entity
+  - replicated state, client presentation, object linking/unlinking for supported item flows
+- interaction adapters
+  - item throw, deploy, hologram, placement, mission bootstrap
 
-In `MovingPlatformController.c`:
+## Near-term expansion
 
-- `startPos`
-- `endPos`
-- `speedMps`
+- replace PoC-specific route setup with cleaner route definitions/config entry points
+- expose a library-facing API for route registration and platform spawning
+- support multiple platform archetypes without changing core simulation code
+- keep mission runtime state and debug artifacts out of git
 
-These are set in `MissionServer.OnInit()`.
+## Dev notes
 
-## Stable baseline (2026-06-27)
-
-Status: validated in-game as stable for rider camera behavior (jitter fixed).
-
-Baseline deploy hash:
-
-- C856342ECA0321A3DDE056FDE1A3B3665AFAF85C
-
-Baseline architecture rules:
-
-- Keep simulation trigger cadence aligned with HypeTrain:
-	- Multiplayer simulation rate 0.1 (10 Hz)
-	- Accumulator pattern with one Phase1 call when threshold is reached
-	- PostSim flag pattern with paired Phase2 call
-- Keep mission-driven trigger OnUpdate pumping both phases.
-- Keep transform interpolation active for motion updates.
-- Do not reintroduce idle force-pin calls each tick.
-- Keep Start and Stop as the only run-state transition API in simulation logic.
-- Keep per-trigger simulation binding for multi-system support (no global simulation singleton).
-
-If a future change regresses rider smoothness, restore this baseline first and then iterate.
+- source tree is rooted at `P:\y\movingplatformpoc`
+- this repo is intended to work both as unpacked dev scripts and as packed addon content
+- DayZ debug-port path resolution should use `P:\` as the data root for local unpacked development

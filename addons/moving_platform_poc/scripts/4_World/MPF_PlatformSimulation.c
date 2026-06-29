@@ -19,6 +19,7 @@ class MPF_RouteDefinition
 {
     string Id;
     ref array<vector> Points = new array<vector>();
+    ref array<int> StopPointIndices = new array<int>();
     float MaxSpeedMps;
     float RampUpMps2;
     float RampDownMps2;
@@ -48,30 +49,12 @@ class MPF_CollisionOverlapCallback : CollisionOverlapCallback
         m_DebugAccepted = 0;
     }
 
-    protected Object MPF_GetRootParent(Object other)
-    {
-        Object current = other;
-        Object parent = Object.Cast(current.GetParent());
-        while (parent)
-        {
-            current = parent;
-            parent = Object.Cast(current.GetParent());
-        }
-
-        return current;
-    }
-
     bool CanCollideWith(Object other)
     {
-        Object root = MPF_GetRootParent(other);
-
-        if (other == m_Platform || root == m_Platform)
+        if (MPF_Misc_GetRootParent(other) == m_Platform)
             return false;
 
         if (MPF_MovingPlatformPart.Cast(other) || Transport.Cast(other) || PlayerBase.Cast(other) || DayZCreatureAI.Cast(other))
-            return true;
-
-        if (root && (MPF_MovingPlatformPart.Cast(root) || Transport.Cast(root) || PlayerBase.Cast(root) || DayZCreatureAI.Cast(root)))
             return true;
 
         return false;
@@ -84,11 +67,7 @@ class MPF_CollisionOverlapCallback : CollisionOverlapCallback
 
     bool IsAnimatedBody(Object other)
     {
-        if (PlayerBase.Cast(other) || DayZCreatureAI.Cast(other))
-            return true;
-
-        Object root = MPF_GetRootParent(other);
-        return PlayerBase.Cast(root) || DayZCreatureAI.Cast(root);
+        return PlayerBase.Cast(other) || DayZCreatureAI.Cast(other);
     }
 
     override bool OnContact(IEntity other, Contact contact)
@@ -111,14 +90,10 @@ class MPF_CollisionOverlapCallback : CollisionOverlapCallback
         if (!MPF_MovingPlatformPart.Cast(otherObject))
             contact.Position = contact.Position + (contact.Normal * 0.04);
 
-        Object accumulatorObject = MPF_GetRootParent(otherObject);
-        if (!accumulatorObject)
-            accumulatorObject = otherObject;
-
         vector contactLS = m_Platform.WorldToModel(contact.Position);
         float zOverlapLS = contactLS[2];
 
-        contact.Normal = accumulatorObject.GetPosition() - m_Platform.GetPosition();
+        contact.Normal = otherObject.GetPosition() - m_Platform.GetPosition();
         contact.Normal.Normalize();
         if (contact.Normal == vector.Zero)
             contact.Normal = "0 1 0";
@@ -128,8 +103,18 @@ class MPF_CollisionOverlapCallback : CollisionOverlapCallback
         else
             contact.PenetrationDepth = zOverlapLS + m_PartMax[2];
 
-        if (!IsAnimatedBody(accumulatorObject))
+        if (!IsAnimatedBody(otherObject))
         {
+            MPF_MovingPlatformPart otherPartForBounds = MPF_MovingPlatformPart.Cast(otherObject);
+            if (otherPartForBounds && !Math.IsPointInRectangle(
+                otherPartForBounds.MPF_GetColliderMin(),
+                otherPartForBounds.MPF_GetColliderMax(),
+                otherPartForBounds.WorldToModel(contact.Position + (contact.Normal * contact.PenetrationDepth))))
+            {
+                m_DebugRejectBounds++;
+                return true;
+            }
+
             if (!Math.IsPointInRectangle(m_PartMin, m_PartMax, contactLS))
             {
                 m_DebugRejectBounds++;
@@ -140,7 +125,7 @@ class MPF_CollisionOverlapCallback : CollisionOverlapCallback
         float zDistance = Math.AbsFloat(zOverlapLS - m_VelocityOriginZLS);
 
         MPF_ContactResult existing;
-        if (m_Contacts.Find(accumulatorObject, existing))
+        if (m_Contacts.Find(otherObject, existing))
         {
             if (zDistance < Math.AbsFloat(existing.ZPenetrationLS - m_VelocityOriginZLS))
             {
@@ -157,7 +142,7 @@ class MPF_CollisionOverlapCallback : CollisionOverlapCallback
             result.Normal = contact.Normal;
             result.PenetrationDepth = contact.PenetrationDepth;
             result.ZPenetrationLS = zOverlapLS;
-            m_Contacts.Set(accumulatorObject, result);
+            m_Contacts.Set(otherObject, result);
         }
 
         m_DebugAccepted++;
@@ -166,15 +151,31 @@ class MPF_CollisionOverlapCallback : CollisionOverlapCallback
     }
 }
 
+Object MPF_Misc_GetRootParent(Object other)
+{
+    Object current = other;
+    Object parent = Object.Cast(current.GetParent());
+    while (parent)
+    {
+        current = parent;
+        parent = Object.Cast(current.GetParent());
+    }
+
+    return current;
+}
+
 class MPF_PlatformSimulation
 {
     protected const string LOG_PREFIX = "[MPF] ";
+    protected const int MPF_DEBUG_CONTACT_LOG_LIMIT = 4;
 
     protected MPF_MovingPlatformPart m_Platform;
     protected MPF_RouteDefinition m_Route;
     protected float m_Progress;
     protected int m_Direction;
     protected float m_PathLength;
+    protected ref array<float> m_StopDistances;
+    protected int m_TargetStopSlot;
     protected float m_MaxSpeedMps;
     protected float m_RampUpMps2;
     protected float m_RampDownMps2;
@@ -188,6 +189,9 @@ class MPF_PlatformSimulation
     protected int m_DebugRejectSafeHeight;
     protected int m_DebugRejectNoEntity;
     protected int m_DebugImpulseApplied;
+    protected int m_DebugVelocityLocks;
+    protected int m_DebugStallEvents;
+    protected ref array<string> m_DebugRecentContacts;
 
     protected bool m_Running;
     protected bool m_Dwelling;
@@ -232,6 +236,118 @@ class MPF_PlatformSimulation
         ScheduleDwellResume(m_DwellDurationMs);
     }
 
+    protected bool BuildStopDistances()
+    {
+        m_StopDistances = new array<float>();
+        if (!m_Route || !m_Route.Points || m_Route.Points.Count() < 2)
+            return false;
+
+        if (!m_Route.StopPointIndices || m_Route.StopPointIndices.Count() < 2)
+            return false;
+
+        ref array<float> cumulative = new array<float>();
+        cumulative.Resize(m_Route.Points.Count());
+        cumulative[0] = 0.0;
+
+        for (int i = 1; i < m_Route.Points.Count(); i++)
+            cumulative[i] = cumulative[i - 1] + vector.Distance(m_Route.Points[i - 1], m_Route.Points[i]);
+
+        int lastPointIdx = -1;
+        foreach (int pointIdx : m_Route.StopPointIndices)
+        {
+            if (pointIdx < 0 || pointIdx >= cumulative.Count())
+                continue;
+
+            if (pointIdx <= lastPointIdx)
+                continue;
+
+            m_StopDistances.Insert(cumulative[pointIdx]);
+            lastPointIdx = pointIdx;
+        }
+
+        return m_StopDistances.Count() >= 2;
+    }
+
+    protected bool ResolveTargetStopFromState()
+    {
+        if (!m_StopDistances || m_StopDistances.Count() < 2)
+            return false;
+
+        float currentDistance = m_Platform.MPF_GetPathDistance();
+        float epsilon = 0.001;
+
+        if (m_Direction >= 0)
+        {
+            for (int forward = 0; forward < m_StopDistances.Count(); forward++)
+            {
+                if (m_StopDistances[forward] > (currentDistance + epsilon))
+                {
+                    m_TargetStopSlot = forward;
+                    return true;
+                }
+            }
+
+            m_Direction = -1;
+            for (int reverse = m_StopDistances.Count() - 1; reverse >= 0; reverse--)
+            {
+                if (m_StopDistances[reverse] < (currentDistance - epsilon))
+                {
+                    m_TargetStopSlot = reverse;
+                    return true;
+                }
+            }
+
+            m_TargetStopSlot = m_StopDistances.Count() - 1;
+            return true;
+        }
+
+        for (int backward = m_StopDistances.Count() - 1; backward >= 0; backward--)
+        {
+            if (m_StopDistances[backward] < (currentDistance - epsilon))
+            {
+                m_TargetStopSlot = backward;
+                return true;
+            }
+        }
+
+        m_Direction = 1;
+        for (int nextForward = 0; nextForward < m_StopDistances.Count(); nextForward++)
+        {
+            if (m_StopDistances[nextForward] > (currentDistance + epsilon))
+            {
+                m_TargetStopSlot = nextForward;
+                return true;
+            }
+        }
+
+        m_TargetStopSlot = 0;
+        return true;
+    }
+
+    protected int ComputeDirectionAfterReachedStop(int reachedStopSlot)
+    {
+        int lastStop = m_StopDistances.Count() - 1;
+        if (reachedStopSlot <= 0)
+            return 1;
+
+        if (reachedStopSlot >= lastStop)
+            return -1;
+
+        if (m_Direction >= 0)
+            return 1;
+
+        return -1;
+    }
+
+    protected int ComputeNextTargetStopSlot(int reachedStopSlot, int nextDirection)
+    {
+        int lastStop = m_StopDistances.Count() - 1;
+        if (nextDirection > 0)
+            return Math.Clamp(reachedStopSlot + 1, 0, lastStop);
+
+        return Math.Clamp(reachedStopSlot - 1, 0, lastStop);
+    }
+
     void ResumeFromDwell()
     {
         int waited = m_DwellDurationMs;
@@ -253,6 +369,7 @@ class MPF_PlatformSimulation
         m_Dwelling = false;
         ClearDwellResumeSchedule();
         m_Running = true;
+        m_Platform.MPF_UpdateNetState();
         Print(LOG_PREFIX + "Start()");
     }
 
@@ -264,6 +381,7 @@ class MPF_PlatformSimulation
         m_CurrentSpeedMps = 0;
         m_Platform.MPF_SetVelocityF(0);
         m_Platform.MPF_SetVelocityLock(0);
+        m_Platform.MPF_UpdateNetState();
         Print(LOG_PREFIX + "Stop()");
     }
 
@@ -317,6 +435,9 @@ class MPF_PlatformSimulation
         state.Running = m_Running;
         state.Dwelling = m_Dwelling;
         state.DwellRemainingMs = GetDwellRemainingMs();
+
+        if (m_Platform)
+            m_Platform.MPF_StorePersistentState(state.Progress, state.Direction, state.Running, state.Dwelling, state.DwellRemainingMs);
     }
 
     bool ApplyPersistedState(MPF_PersistedState state)
@@ -333,9 +454,11 @@ class MPF_PlatformSimulation
         m_Platform.MPF_SetPathProgress(m_Progress);
         m_Platform.MPF_SetVelocityF(0);
         m_Platform.MPF_SetVelocityLock(0);
+        m_Platform.MPF_UpdateNetState();
 
         m_Dwelling = false;
         Stop();
+        ResolveTargetStopFromState();
 
         if (state.Dwelling)
         {
@@ -346,6 +469,8 @@ class MPF_PlatformSimulation
         {
             Start();
         }
+
+        m_Platform.MPF_StorePersistentState(m_Progress, m_Direction, m_Running, m_Dwelling, GetDwellRemainingMs());
 
         return true;
     }
@@ -368,15 +493,25 @@ class MPF_PlatformSimulation
         m_NextHeartbeatMs = GetGame().GetTime() + 5000;
         m_OverlapCallback = new MPF_CollisionOverlapCallback();
         m_OverlapCallback.m_Platform = platform;
+        m_DebugRecentContacts = new array<string>();
 
         m_Platform.MPF_InitPolyline(route.Points);
         m_Platform.MPF_SetTurnRateDegPerSec(route.TurnRateDegPerSec);
         m_PathLength = m_Platform.MPF_GetPathLength();
+        if (!BuildStopDistances())
+        {
+            Print(string.Format("%1Route %2 has invalid stop setup. Need at least 2 valid stop points.", LOG_PREFIX, route.Id));
+            return false;
+        }
+
         m_Running = false;
         m_Dwelling = false;
         m_DwellResumeScheduled = false;
         m_DwellResumeAtMs = 0;
+        m_TargetStopSlot = 0;
+        ResolveTargetStopFromState();
         Start();
+        m_Platform.MPF_StorePersistentState(m_Progress, m_Direction, m_Running, m_Dwelling, GetDwellRemainingMs());
         return m_PathLength > 0.01;
     }
 
@@ -391,12 +526,17 @@ class MPF_PlatformSimulation
         if (!m_Running)
             return;
 
-        float distance = m_Platform.MPF_GetPathDistance();
-        float remainingDistance;
-        if (m_Direction > 0)
-            remainingDistance = m_PathLength - distance;
-        else
-            remainingDistance = distance;
+        if (!ResolveTargetStopFromState())
+            return;
+
+        float targetStopDistance = m_StopDistances[m_TargetStopSlot];
+        float currentDistance = m_Platform.MPF_GetPathDistance();
+        if (targetStopDistance > currentDistance)
+            m_Direction = 1;
+        else if (targetStopDistance < currentDistance)
+            m_Direction = -1;
+
+        float remainingDistance = Math.AbsFloat(targetStopDistance - currentDistance);
 
         float targetSpeed = ComputeTargetSpeedForEndpoint(remainingDistance);
         StepSpeedTowards(targetSpeed, dt);
@@ -411,22 +551,47 @@ class MPF_PlatformSimulation
         if (Math.AbsFloat(desiredDistance) > 0.001)
             velocityF = velocityF * (actualDistance / desiredDistance);
 
+        if (Math.AbsFloat(desiredDistance) > 0.001 && Math.AbsFloat(actualDistance) <= 0.0001)
+        {
+            m_DebugStallEvents++;
+            Print(string.Format("%1Stall route=%2 desired=%3 actual=%4 velReq=%5 lock=%6 progress=%7 pathDist=%8",
+                LOG_PREFIX,
+                m_Route.Id,
+                desiredDistance,
+                actualDistance,
+                m_CurrentSpeedMps * m_Direction,
+                m_Platform.MPF_GetVelocityLock(),
+                m_Platform.MPF_GetPathProgress(),
+                m_Platform.MPF_GetPathDistance()));
+        }
+
         m_Platform.MPF_SetVelocityF(velocityF);
 
-        m_Progress = m_Platform.MPF_GetPathProgress();
-        if (m_Progress >= 0.9999)
+        float newDistance = m_Platform.MPF_GetPathDistance();
+        bool reachedStop = false;
+        if (m_Direction > 0)
+            reachedStop = newDistance >= (targetStopDistance - 0.001);
+        else
+            reachedStop = newDistance <= (targetStopDistance + 0.001);
+
+        if (reachedStop)
         {
-            m_Progress = 1.0;
+            m_Platform.MPF_SetDistanceAlongPath(targetStopDistance, 0);
             m_CurrentSpeedMps = 0;
-            BeginEndpointDwell(-1);
-        }
-        else if (m_Progress <= 0.0001)
-        {
-            m_Progress = 0.0;
-            m_CurrentSpeedMps = 0;
-            BeginEndpointDwell(1);
+            m_Platform.MPF_SetVelocityF(0);
+            m_Progress = m_Platform.MPF_GetPathProgress();
+            m_Platform.MPF_UpdateNetState();
+
+            int reachedSlot = m_TargetStopSlot;
+            int nextDirection = ComputeDirectionAfterReachedStop(reachedSlot);
+            m_TargetStopSlot = ComputeNextTargetStopSlot(reachedSlot, nextDirection);
+            BeginEndpointDwell(nextDirection);
+            return;
         }
 
+        m_Progress = m_Platform.MPF_GetPathProgress();
+        m_Platform.MPF_UpdateNetState();
+        m_Platform.MPF_StorePersistentState(m_Progress, m_Direction, m_Running, m_Dwelling, GetDwellRemainingMs());
     }
 
     void SimulatePhase2(float dt)
@@ -455,7 +620,19 @@ class MPF_PlatformSimulation
         if (now >= m_NextHeartbeatMs)
         {
             m_NextHeartbeatMs = now + 5000;
-            Print(string.Format("%1Heartbeat pos=%2 progress=%3 dir=%4 resolvedPassengers=%5", LOG_PREFIX, nowPos.ToString(false), m_Progress, m_Direction, m_LastResolvedPlayers));
+            Print(string.Format("%1Heartbeat pos=%2 progress=%3 pathDist=%4 vel=%5 dir=%6",
+                LOG_PREFIX,
+                nowPos.ToString(false),
+                m_Progress,
+                m_Platform.MPF_GetPathDistance(),
+                m_Platform.MPF_GetVelocityF(),
+                m_Direction));
+            Print(string.Format("%1Heartbeat running=%2 dwelling=%3 route=%4 resolvedPassengers=%5",
+                LOG_PREFIX,
+                m_Running,
+                m_Dwelling,
+                m_Route.Id,
+                m_LastResolvedPlayers));
             Print(string.Format("%1DebugA raw=%2 accepted=%3 candidates=%4 players=%5 rejectType=%6 rejectBounds=%7",
                 LOG_PREFIX,
                 m_OverlapCallback.m_DebugRawContacts,
@@ -469,6 +646,11 @@ class MPF_PlatformSimulation
                 m_DebugRejectSafeHeight,
                 m_DebugRejectNoEntity,
                 m_DebugImpulseApplied));
+            Print(string.Format("%1DebugC stalls=%2 velLocks=%3 contacts=%4",
+                LOG_PREFIX,
+                m_DebugStallEvents,
+                m_DebugVelocityLocks,
+                m_DebugRecentContacts));
         }
     }
 
@@ -483,6 +665,9 @@ class MPF_PlatformSimulation
         m_DebugRejectSafeHeight = 0;
         m_DebugRejectNoEntity = 0;
         m_DebugImpulseApplied = 0;
+        m_DebugVelocityLocks = 0;
+        if (m_DebugRecentContacts)
+            m_DebugRecentContacts.Clear();
 
         vector tm[4];
         PhxInteractionLayers layers = PhxInteractionLayers.BUILDING | PhxInteractionLayers.CHARACTER | PhxInteractionLayers.VEHICLE | PhxInteractionLayers.AI | PhxInteractionLayers.AI_NO_COLLISION | PhxInteractionLayers.AI_COMPLEX;
@@ -504,13 +689,28 @@ class MPF_PlatformSimulation
         float velocityF = part.MPF_GetVelocityF();
         float speedKph = Math.AbsFloat(velocityF) * 3.6;
 
-        vector partDir = part.MPF_GetPathDirection();
+        vector partDir = part.GetDirection().Normalized();
         vector v1 = partDir * velocityF;
 
         foreach (Object other, MPF_ContactResult contact : m_OverlapCallback.m_Contacts)
         {
             if (PlayerBase.Cast(other))
                 m_DebugPlayerCandidates++;
+
+            if (m_DebugRecentContacts && m_DebugRecentContacts.Count() < MPF_DEBUG_CONTACT_LOG_LIMIT)
+            {
+                string contactLabel = other.GetType();
+                if (PlayerBase.Cast(other))
+                    contactLabel = contactLabel + "[Player]";
+                else if (Transport.Cast(other))
+                    contactLabel = contactLabel + "[Transport]";
+                else if (MPF_MovingPlatformPart.Cast(other))
+                    contactLabel = contactLabel + "[Platform]";
+                else if (DayZCreatureAI.Cast(other))
+                    contactLabel = contactLabel + "[AI]";
+
+                m_DebugRecentContacts.Insert(contactLabel);
+            }
 
             vector v2;
             float invMass2;
@@ -519,9 +719,9 @@ class MPF_PlatformSimulation
             if (otherPart)
             {
                 float otherVelocityF = otherPart.MPF_GetVelocityF();
-                vector otherDir = otherPart.MPF_GetPathDirection();
+                vector otherDir = otherPart.GetDirection().Normalized();
                 v2 = otherDir * otherVelocityF;
-                invMass2 = dBodyComputeImpulseDenominator(otherPart, contact.Position, contact.Normal);
+                invMass2 = 1.0 / otherPart.GetTotalMass();
             }
             else
             {
@@ -529,7 +729,7 @@ class MPF_PlatformSimulation
                 invMass2 = dBodyComputeImpulseDenominator(other, contact.Position, contact.Normal);
             }
 
-            float invMass1 = dBodyComputeImpulseDenominator(part, contact.Position, contact.Normal);
+            float invMass1 = 1.0 / part.GetTotalMass();
             float denominator = invMass1 + invMass2;
             if (denominator <= 0)
                 continue;
@@ -579,7 +779,18 @@ class MPF_PlatformSimulation
             }
 
             if (!impulseApplied)
+            {
                 part.MPF_SetVelocityLock(vector.Dot(partDir, impulse));
+                m_DebugVelocityLocks++;
+                Print(string.Format("%1VelocityLock route=%2 other=%3 impulse=%4 lock=%5 penetration=%6 partVel=%7",
+                    LOG_PREFIX,
+                    m_Route.Id,
+                    other.GetType(),
+                    impulse.ToString(false),
+                    vector.Dot(partDir, impulse),
+                    contact.PenetrationDepth,
+                    part.MPF_GetVelocityF()));
+            }
             else
                 m_DebugImpulseApplied++;
 

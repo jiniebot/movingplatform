@@ -1,13 +1,13 @@
 class MPF_SimulationTrigger : ScriptedEntity
 {
-    protected MPF_PlatformSimulation m_Simulation;
+    protected MPF_PlatformSimulationManager m_SimulationManager;
     protected float m_SimulationRate;
     protected float m_Accumulator;
     protected bool m_DoPostSim;
 
-    void MPF_SetSimulation(MPF_PlatformSimulation simulation)
+    void MPF_SetSimulationManager(MPF_PlatformSimulationManager simulationManager)
     {
-        m_Simulation = simulation;
+        m_SimulationManager = simulationManager;
     }
 
     void MPF_SimulationTrigger()
@@ -31,24 +31,24 @@ class MPF_SimulationTrigger : ScriptedEntity
 
     override void EOnSimulate(IEntity other, float dt)
     {
-        if (!m_Simulation)
+        if (!m_SimulationManager)
             return;
 
         m_Accumulator += dt;
         if (m_Accumulator >= m_SimulationRate)
         {
             m_DoPostSim = true;
-            m_Simulation.SimulatePhase1(m_Accumulator);
+            m_SimulationManager.SimulatePhase1(m_Accumulator);
         }
     }
 
     override void EOnPostSimulate(IEntity other, float timeSlice)
     {
-        if (!m_Simulation || !m_DoPostSim)
+        if (!m_SimulationManager || !m_DoPostSim)
             return;
 
         m_DoPostSim = false;
-        m_Simulation.SimulatePhase2(m_Accumulator);
+        m_SimulationManager.SimulatePhase2(m_Accumulator);
         m_Accumulator = 0.0;
     }
 

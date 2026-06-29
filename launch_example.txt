@@ -1,9 +1,12 @@
 DayZ launch parameters example
 
--mod=@CF;@Community-Online-Tools;@MovingPlatformPOC
+-mod=!Workshop\@CF;!Workshop\@Community-Online-Tools;y\movingplatformpoc
 
 If you only want this local test mod:
--mod=@MovingPlatformPOC
+-mod=y\movingplatformpoc
+
+DayZ Debug Port VS Code setting:
+dzdbgport.dataPath = P:\
 
 Mission folder included:
 missions/movingplatformpoc.chernarusplus

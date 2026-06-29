@@ -51,23 +51,16 @@ class CfgMods
                 value = "";
                 files[] =
                 {
-                    "MovingPlatformPOC/MovingPlatformPOC/scripts/4_World",
-                    "MovingPlatformPOC/scripts/4_World",
-                    "moving_platform_poc/MovingPlatformPOC/scripts/4_World",
-                    "scripts/4_World"
+                    "y/movingplatformpoc/addons/moving_platform_poc/scripts/4_World"
                 };
             };
 
             class missionScriptModule
             {
                 value = "";
-                // Keep multiple roots to tolerate different PBO prefix behaviors.
                 files[] =
                 {
-                    "MovingPlatformPOC/MovingPlatformPOC/scripts/5_Mission",
-                    "MovingPlatformPOC/scripts/5_Mission",
-                    "moving_platform_poc/MovingPlatformPOC/scripts/5_Mission",
-                    "scripts/5_Mission"
+                    "y/movingplatformpoc/addons/moving_platform_poc/scripts/5_Mission"
                 };
             };
         };

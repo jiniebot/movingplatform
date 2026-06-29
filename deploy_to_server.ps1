@@ -1,8 +1,8 @@
 param(
-    [string]$ServerModRoot = "J:\SteamLibrary\steamapps\common\DayZServer\@MovingPlatformPOC",
+    [string]$ServerModRoot = "C:\Program Files (x86)\Steam\steamapps\common\DayZ\y\movingplatformpoc",
     [string]$MikeroBin = "C:\Program Files (x86)\Mikero\DePboTools\bin",
-    [string]$ServerRoot = "J:\SteamLibrary\steamapps\common\DayZServer",
-    [string]$StartBat = "start - chernarusvanilla.bat",
+    [string]$ServerRoot = "C:\Program Files (x86)\Steam\steamapps\common\DayZ\DayZDiagServer",
+    [string]$StartBat = "DZ_localhost+client+logmonitor.bat",
     [bool]$KillDayZProcesses = $true,
     [bool]$RelaunchServer = $true
 )

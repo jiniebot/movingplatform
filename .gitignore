@@ -11,3 +11,9 @@ addons/*.pbo.*
 .DS_Store
 Thumbs.db
 .vscode/
+
+# DayZ mission runtime state
+missions/*/storage_*/
+missions/*/script_*.log
+missions/*/*.ADM
+missions/*/*.RPT
